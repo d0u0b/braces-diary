@@ -1,13 +1,14 @@
 import * as db from './db.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const CATS = {
   brace: { label: '牙套療程', color: 'var(--c-brace)' },
   extra: { label: '額外處置', color: 'var(--c-extra)' },
   consult: { label: '諮詢檢查', color: 'var(--c-consult)' },
 };
 const PAIN = ['不痛', '微酸', '有點痛', '很痛', '超痛'];
-const S = { visits: [], weekly: [], appts: [], settings: {}, tab: 'home', photoUrls: new Map(), storage: null };
+const S = { visits: [], weekly: [], appts: [], settings: {}, tab: 'home', photoUrls: new Map(), storage: null,
+  reorder: false, cmp: { a: null, b: null, idx: 0, mode: 'side', pos: 50 } };
 
 /* ---------- 小工具 ---------- */
 const $ = s => document.querySelector(s);
@@ -115,6 +116,7 @@ function render() {
   const price = +S.settings.bracePrice || 0;
   const pct = price ? Math.min(100, st.brace / price * 100) : 0;
   const lastW = [...S.weekly].sort((a, b) => b.date.localeCompare(a.date))[0];
+  if (S.tab !== 'weekly') S.reorder = false;
   const thisWeek = lastW && daysBetween(lastW.date, todayStr()) < 7;
   const lastV = st.v[st.v.length - 1];
   $('#tiles').innerHTML = `
@@ -174,21 +176,69 @@ function viewVisits(st) {
     <div class="card">${visitRows(withRunning(st.v).reverse())}</div>
     <p class="hint">點任一筆紀錄可以修改、拆明細或刪除</p></section>`;
 }
+/* 週紀錄排序：預設依日期、同一天依建立時間；手動調整過的用 sort 欄位 */
+const createdMs = w => w.createdAt ? Date.parse(w.createdAt) : (parseInt(String(w.id).slice(0, 8), 36) || 0);
+const weekKey = w => w.sort != null ? w.sort : parseD(w.date).getTime() + (createdMs(w) % 864e5);
+const weeklyOrdered = () => [...S.weekly].sort((a, b) => weekKey(b) - weekKey(a));
+function weekLabel(w, start) {
+  if (w.title) return esc(w.title);
+  const wk = start ? Math.floor(daysBetween(start, w.date) / 7) + 1 : null;
+  return wk && wk > 0 ? `第 ${wk} 週` : w.date.replace(/-/g, '/');
+}
+async function moveWeek(id, dir) {
+  const list = weeklyOrdered(), i = list.findIndex(x => x.id === id), j = i + dir;
+  if (i < 0 || j < 0 || j >= list.length) return;
+  const a = list[i], b = list[j];
+  let ka = weekKey(a), kb = weekKey(b);
+  if (ka === kb) kb += dir < 0 ? 1 : -1;
+  await db.putMany([{ store: 'weekly', value: { ...a, sort: kb } }, { store: 'weekly', value: { ...b, sort: ka } }]);
+  S.weekly = S.weekly.map(x => x.id === a.id ? { ...a, sort: kb } : x.id === b.id ? { ...b, sort: ka } : x);
+  render();
+}
+
+function compareSection(list, start) {
+  const withP = list.filter(x => (x.photos || []).some(photoUrl));
+  if (withP.length < 2) return '';
+  const c = S.cmp;
+  if (!withP.some(x => x.id === c.a)) c.a = withP[withP.length - 1].id;
+  if (!withP.some(x => x.id === c.b)) c.b = withP[0].id;
+  const A = withP.find(x => x.id === c.a), B = withP.find(x => x.id === c.b);
+  const pa = (A.photos || []).filter(photoUrl), pb = (B.photos || []).filter(photoUrl);
+  const n = Math.max(pa.length, pb.length);
+  if (c.idx >= n) c.idx = 0;
+  const ua = pa[c.idx] && photoUrl(pa[c.idx]), ub = pb[c.idx] && photoUrl(pb[c.idx]);
+  const opt = sel => withP.map(x => `<option value="${x.id}"${x.id === sel ? ' selected' : ''}>${weekLabel(x, start)} · ${x.date.slice(5).replace('-', '/')}</option>`).join('');
+  const ratio = (S.settings.cropRatio || '4:3').replace(':', '/');
+  const miss = '<div class="miss">這筆沒有這張照片</div>';
+  const body = c.mode === 'slider' && ua && ub
+    ? `<div class="slider" style="aspect-ratio:${ratio}"><img src="${ub}" alt="後"><img class="top" id="cmpTop" src="${ua}" alt="前" style="clip-path:inset(0 ${100 - c.pos}% 0 0)">
+        <div class="handle" id="cmpHandle" style="left:${c.pos}%"></div><span class="tag l">前</span><span class="tag r">後</span>
+        <input type="range" id="cmpRange" min="0" max="100" value="${c.pos}" aria-label="拖曳比較前後"></div>`
+    : `<div class="compare">${[[A, ua], [B, ub]].map(([x, u]) => `<figure><div class="ph" style="aspect-ratio:${ratio}">${u ? `<img src="${u}" alt="${x.date} 牙齒照片">` : miss}</div><figcaption>${weekLabel(x, start)}</figcaption></figure>`).join('')}</div>`;
+  return `<section class="sec"><div class="sec-h"><h2>前後對比</h2>
+      <div class="seg mini">${[['side', '並排'], ['slider', '滑桿']].map(([m, t]) => `<button data-cmp-mode="${m}" aria-pressed="${c.mode === m}">${t}</button>`).join('')}</div></div>
+    <div class="card stack">
+      <div class="cmp-sel"><select id="cmpA" aria-label="比較的前一筆">${opt(c.a)}</select><span class="muted">→</span><select id="cmpB" aria-label="比較的後一筆">${opt(c.b)}</select></div>
+      ${n > 1 ? `<div class="seg mini">${Array.from({ length: n }, (_, i) => `<button data-cmp-idx="${i}" aria-pressed="${i === c.idx}">第 ${i + 1} 張</button>`).join('')}</div>` : ''}
+      ${body}
+    </div></section>`;
+}
 function viewWeekly(st) {
-  const w = [...S.weekly].sort((a, b) => b.date.localeCompare(a.date));
-  const withP = w.filter(x => (x.photos || []).some(photoUrl));
-  const first = x => x.photos.find(photoUrl);
-  const cmp = withP.length >= 2 ? `<section class="sec"><div class="sec-h"><h2>前後對比</h2></div><div class="card compare">
-    ${[withP[withP.length - 1], withP[0]].map(x => `<figure><img src="${photoUrl(first(x))}" alt="${x.date} 牙齒照片"><figcaption>${x.date.replace(/-/g, '/')}</figcaption></figure>`).join('')}</div></section>` : '';
-  return cmp + `<section class="sec"><div class="sec-h"><h2>每週狀況</h2><button class="link" id="addWeek">＋ 本週</button></div>
-    <div class="weeks">${w.length ? w.map(x => {
-      const wk = st.start ? Math.floor(daysBetween(st.start, x.date) / 7) + 1 : null;
+  const w = weeklyOrdered();
+  const ro = S.reorder && w.length > 1;
+  return compareSection(w, st.start) + `<section class="sec"><div class="sec-h"><h2>每週狀況</h2>
+      <div style="display:flex;gap:var(--s4)">${w.length > 1 ? `<button class="link" id="toggleReorder">${ro ? '完成' : '調整順序'}</button>` : ''}${ro ? '' : '<button class="link" id="addWeek">＋ 本週</button>'}</div></div>
+    <div class="weeks">${w.length ? w.map((x, i) => {
       const ps = (x.photos || []).filter(photoUrl);
-      return `<button class="wk" data-edit-week="${x.id}"><div class="wk-h"><div><b>${wk && wk > 0 ? '第 ' + wk + ' 週' : x.date}</b><span>${x.date.replace(/-/g, '/')}</span></div>
-        <div class="pain" aria-label="酸痛：${PAIN[x.pain || 0]}">${[1, 2, 3, 4].map(i => `<i class="${i <= (x.pain || 0) ? 'on' : ''}"></i>`).join('')}</div></div>
+      const head = `<div class="wk-h"><div><b>${weekLabel(x, st.start)}</b><span>${x.date.replace(/-/g, '/')}</span></div>
+        ${ro ? `<div class="mv"><button data-move-week="${x.id}" data-dir="-1" aria-label="往上移"${i === 0 ? ' disabled' : ''}>↑</button><button data-move-week="${x.id}" data-dir="1" aria-label="往下移"${i === w.length - 1 ? ' disabled' : ''}>↓</button></div>`
+             : `<div class="pain" aria-label="酸痛：${PAIN[x.pain || 0]}">${[1, 2, 3, 4].map(k => `<i class="${k <= (x.pain || 0) ? 'on' : ''}"></i>`).join('')}</div>`}</div>`;
+      if (ro) return `<div class="wk compact">${head}</div>`;
+      return `<button class="wk" data-edit-week="${x.id}">${head}
         ${ps.length ? `<div class="photos">${ps.map(id => `<img src="${photoUrl(id)}" alt="">`).join('')}</div>` : ''}
         ${x.note ? `<p>${esc(x.note)}</p>` : ''}</button>`;
-    }).join('') : '<div class="card empty">每週拍一次正面和左右側咬合，之後就能看到牙齒怎麼移動。照片會壓縮後存在這台裝置上。</div>'}</div></section>`;
+    }).join('') : '<div class="card empty">每週拍一次正面和左右側咬合，之後就能看到牙齒怎麼移動。照片會壓縮後存在這台裝置上。</div>'}</div>
+    ${ro ? '<p class="hint">用 ↑↓ 調整先後，排在上面的是比較新的</p>' : ''}</section>`;
 }
 function viewMoney(st) {
   const price = +S.settings.bracePrice || 0, left = price ? Math.max(0, price - st.brace) : null;
@@ -372,38 +422,144 @@ function priceSheet() {
     <div class="actions"><button type="button" class="btn ghost" data-close>取消</button><button class="btn">儲存</button></div></form>`,
   s => { s.querySelector('#pf').onsubmit = async e => { e.preventDefault(); const p = +s.querySelector('#p-price').value || 0, d = s.querySelector('#p-start').value; s.close(); await saveSettings({ bracePrice: p, startDate: d }); toast('已儲存'); }; });
 }
-async function compress(file) {
-  const img = await createImageBitmap(file);
-  const max = 1280, sc = Math.min(1, max / Math.max(img.width, img.height));
-  const c = document.createElement('canvas');
-  c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
-  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.78));
+/* ---------- 照片裁剪 ---------- */
+const RATIOS = { '4:3': 4 / 3, '1:1': 1, '3:4': 3 / 4 };
+function loadImg(blob) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(blob), img = new Image();
+    img.onload = () => res({ img, url });
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('讀不到這張照片')); };
+    img.src = url;
+  });
 }
+function toJpeg(img, sx, sy, sw, sh) {
+  const sc = Math.min(1, 1280 / Math.max(sw, sh));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(sw * sc)); c.height = Math.max(1, Math.round(sh * sc));
+  c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+}
+// 打開裁剪畫面；回傳裁好的 Blob，按「不裁剪」回傳整張縮小後的圖，取消回傳 null
+async function cropper(blob, { allowSkip = true, label = '' } = {}) {
+  const { img, url } = await loadImg(blob);
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  let ratioKey = RATIOS[S.settings.cropRatio] ? S.settings.cropRatio : '4:3';
+  return new Promise(resolve => {
+    const o = document.createElement('div');
+    o.className = 'crop';
+    o.innerHTML = `<div class="crop-top"><button type="button" class="crop-txt" data-act="cancel">取消</button><b>${label || '裁剪照片'}</b><button type="button" class="crop-txt strong" data-act="done">完成</button></div>
+      <div class="crop-area"><div class="crop-frame"><img alt="" draggable="false" src="${url}"></div></div>
+      <div class="crop-bottom">
+        <input type="range" class="crop-zoom" min="1" max="5" step="0.01" value="1" aria-label="縮放">
+        <div class="seg dark">${Object.keys(RATIOS).map(k => `<button type="button" data-ratio="${k}" aria-pressed="${k === ratioKey}">${k}</button>`).join('')}</div>
+        ${allowSkip ? '<button type="button" class="crop-txt" data-act="skip">不裁剪，用整張</button>' : ''}
+        <p class="crop-hint">拖曳移動、雙指或滑桿縮放，把牙齒放在框裡</p>
+      </div>`;
+    document.body.appendChild(o);
+    const area = o.querySelector('.crop-area'), frame = o.querySelector('.crop-frame'), pic = frame.querySelector('img'), zoom = o.querySelector('.crop-zoom');
+    let W, H, base, z = 1, x = 0, y = 0;
+    const scale = () => base * z;
+    const clamp = () => { const s = scale(); x = Math.min(0, Math.max(W - iw * s, x)); y = Math.min(0, Math.max(H - ih * s, y)); };
+    const paint = () => { clamp(); pic.style.width = iw * scale() + 'px'; pic.style.transform = `translate(${x}px,${y}px)`; };
+    const layout = keepCenter => {
+      const r = RATIOS[ratioKey], aw = area.clientWidth - 32, ah = area.clientHeight - 32;
+      let cx, cy;
+      if (keepCenter && W) { const s = scale(); cx = (W / 2 - x) / s; cy = (H / 2 - y) / s; }
+      W = Math.min(aw, ah * r); H = W / r;
+      frame.style.width = W + 'px'; frame.style.height = H + 'px';
+      base = Math.max(W / iw, H / ih);
+      const s = scale();
+      if (cx == null) { cx = iw / 2; cy = ih / 2; }
+      x = W / 2 - cx * s; y = H / 2 - cy * s; paint();
+    };
+    const zoomTo = (nz, px = W / 2, py = H / 2) => {
+      nz = Math.min(5, Math.max(1, nz));
+      const s0 = scale(), ix = (px - x) / s0, iy = (py - y) / s0;
+      z = nz; const s = scale(); x = px - ix * s; y = py - iy * s;
+      zoom.value = z; paint();
+    };
+    requestAnimationFrame(() => layout(false));
+    const onResize = () => layout(true);
+    window.addEventListener('resize', onResize);
+
+    const pts = new Map(); let last = null;
+    frame.addEventListener('pointerdown', e => { frame.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); last = null; });
+    frame.addEventListener('pointermove', e => {
+      if (!pts.has(e.pointerId)) return;
+      const prev = pts.get(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pts.size === 1) { x += e.clientX - prev.x; y += e.clientY - prev.y; paint(); }
+      else if (pts.size === 2) {
+        const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+        const rect = frame.getBoundingClientRect(), mx = (a.x + b.x) / 2 - rect.left, my = (a.y + b.y) / 2 - rect.top;
+        if (last) zoomTo(z * d / last, mx, my);
+        last = d;
+      }
+    });
+    const up = e => { pts.delete(e.pointerId); last = null; };
+    frame.addEventListener('pointerup', up); frame.addEventListener('pointercancel', up);
+    frame.addEventListener('wheel', e => { e.preventDefault(); const rect = frame.getBoundingClientRect(); zoomTo(z * (e.deltaY < 0 ? 1.1 : 0.9), e.clientX - rect.left, e.clientY - rect.top); }, { passive: false });
+    zoom.addEventListener('input', () => zoomTo(+zoom.value));
+
+    const finish = val => { window.removeEventListener('resize', onResize); o.remove(); URL.revokeObjectURL(url); resolve(val); };
+    o.addEventListener('click', async e => {
+      const r = e.target.closest('[data-ratio]');
+      if (r) { ratioKey = r.dataset.ratio; o.querySelectorAll('[data-ratio]').forEach(b => b.setAttribute('aria-pressed', b === r)); layout(true); return; }
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (act === 'cancel') return finish(null);
+      if (act === 'skip') return finish(await toJpeg(img, 0, 0, iw, ih));
+      if (act === 'done') {
+        const s = scale();
+        if (S.settings.cropRatio !== ratioKey) saveSettings({ cropRatio: ratioKey });
+        return finish(await toJpeg(img, -x / s, -y / s, W / s, H / s));
+      }
+    });
+  });
+}
+
 function weekSheet(w) {
   const isNew = !w;
-  w = w || { id: newId(), date: todayStr(), pain: 0, note: '', photos: [] };
+  w = w || { id: newId(), date: todayStr(), pain: 0, note: '', photos: [], title: '' };
   let photos = [...(w.photos || [])].filter(photoUrl), pain = w.pain || 0;
-  const pending = new Map(); // 新拍、還沒存的照片 id -> {blob,url}
-  const removed = new Set(); // 標記要刪掉的舊照片
+  const pending = new Map(); // 新拍或重新裁剪、還沒存的照片 id -> {blob,url}
+  const removed = new Set(); // 要刪掉的舊照片
   const urlOf = id => pending.get(id)?.url || photoUrl(id);
+  const drop = id => { if (pending.has(id)) { URL.revokeObjectURL(pending.get(id).url); pending.delete(id); } else removed.add(id); };
+  const addPending = blob => { const id = 'p' + newId(); pending.set(id, { blob, url: URL.createObjectURL(blob) }); return id; };
   let saved = false;
   sheet(`<h3>${isNew ? '本週狀況' : '編輯週紀錄'}</h3><form class="f" id="wf">
-    <label class="fld"><span>日期</span><input type="date" id="w-date" value="${w.date}" required></label>
+    <div class="item" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr)">
+      <label class="fld"><span>日期</span><input type="date" id="w-date" value="${w.date}" required></label>
+      <label class="fld"><span>標題（選填）</span><input id="w-title" value="${esc(w.title || '')}" placeholder="例如：戴牙套前"></label>
+    </div>
     <div class="fld"><span>酸痛程度</span><div class="seg" id="w-pain">${PAIN.map((t, i) => `<button type="button" data-v="${i}" aria-pressed="${i === pain}">${t}</button>`).join('')}</div></div>
-    <label class="fld"><span>照片（正面、左右側咬合）</span><input type="file" id="w-file" accept="image/*" multiple></label>
-    <div class="thumbs" id="w-thumbs"></div>
+    <div class="fld"><span>照片（依序放正面、左側、右側，對比時會對應同一個位置）</span>
+      <div class="thumbs" id="w-thumbs"></div>
+      <label class="add-photo"><input type="file" id="w-file" accept="image/*" multiple hidden>＋ 加照片</label></div>
     <label class="fld"><span>備註</span><textarea id="w-note" placeholder="例如：門牙縫變小、左下有點磨嘴">${esc(w.note)}</textarea></label>
     <div class="actions">${isNew ? '' : '<button type="button" class="btn danger" id="w-del">刪除</button>'}<button type="button" class="btn ghost" data-close>取消</button><button class="btn" id="w-save">儲存</button></div></form>`,
   s => {
-    const th = () => { s.querySelector('#w-thumbs').innerHTML = photos.map(id => `<div class="thumb"><img src="${urlOf(id)}" alt=""><button type="button" data-rm-photo="${id}" aria-label="移除照片">${X_ICON}</button></div>`).join(''); };
+    const box = s.querySelector('#w-thumbs');
+    const th = () => {
+      box.innerHTML = photos.map((id, i) => `<div class="thumb"><button type="button" class="thumb-img" data-crop="${id}" aria-label="裁剪第 ${i + 1} 張"><img src="${urlOf(id)}" alt=""><span>裁剪</span></button>
+        <button type="button" class="thumb-x" data-rm-photo="${id}" aria-label="移除照片">${X_ICON}</button>
+        <div class="thumb-mv"><button type="button" data-mv="${i}" data-dir="-1" aria-label="往前移"${i === 0 ? ' disabled' : ''}>‹</button><span class="num">${i + 1}</span><button type="button" data-mv="${i}" data-dir="1" aria-label="往後移"${i === photos.length - 1 ? ' disabled' : ''}>›</button></div></div>`).join('');
+    };
     th();
-    s.querySelector('#w-thumbs').addEventListener('click', e => {
-      const b = e.target.closest('[data-rm-photo]'); if (!b) return;
-      const id = b.dataset.rmPhoto;
-      photos = photos.filter(x => x !== id);
-      if (pending.has(id)) { URL.revokeObjectURL(pending.get(id).url); pending.delete(id); } else removed.add(id);
-      th();
+    box.addEventListener('click', async e => {
+      const rm = e.target.closest('[data-rm-photo]');
+      if (rm) { const id = rm.dataset.rmPhoto; photos = photos.filter(x => x !== id); drop(id); return th(); }
+      const mv = e.target.closest('[data-mv]');
+      if (mv) { const i = +mv.dataset.mv, j = i + +mv.dataset.dir; [photos[i], photos[j]] = [photos[j], photos[i]]; return th(); }
+      const cr = e.target.closest('[data-crop]');
+      if (cr) {
+        const id = cr.dataset.crop;
+        const blob = pending.get(id)?.blob || (await db.get('photos', id))?.blob;
+        if (!blob) return;
+        const out = await cropper(blob, { allowSkip: false, label: '重新裁剪' });
+        if (!out) return;
+        const nid = addPending(out);
+        photos = photos.map(x => x === id ? nid : x); drop(id); th();
+      }
     });
     s.querySelector('#w-pain').onclick = e => {
       const b = e.target.closest('button'); if (!b) return;
@@ -412,19 +568,23 @@ function weekSheet(w) {
     };
     const fi = s.querySelector('#w-file');
     fi.onchange = async () => {
-      const save = s.querySelector('#w-save'); save.disabled = true; save.textContent = '處理中…';
-      for (const f of fi.files) {
-        try { const blob = await compress(f); const id = 'p' + newId(); pending.set(id, { blob, url: URL.createObjectURL(blob) }); photos.push(id); }
-        catch { toast('有一張照片讀不到'); }
+      const files = [...fi.files]; fi.value = '';
+      for (let k = 0; k < files.length; k++) {
+        try {
+          const out = await cropper(files[k], { label: files.length > 1 ? `裁剪照片 ${k + 1}/${files.length}` : '' });
+          if (out) { photos.push(addPending(out)); th(); }
+        } catch { toast('有一張照片讀不到'); }
       }
-      th(); save.disabled = false; save.textContent = '儲存'; fi.value = '';
     };
     s.querySelector('#wf').onsubmit = async e => {
       e.preventDefault();
-      const rec = { id: w.id, date: s.querySelector('#w-date').value, pain, note: s.querySelector('#w-note').value.trim(), photos };
+      const date = s.querySelector('#w-date').value;
+      const rec = { ...w, date, pain, title: s.querySelector('#w-title').value.trim(), note: s.querySelector('#w-note').value.trim(), photos };
+      if (!rec.createdAt) rec.createdAt = isNew ? new Date().toISOString() : new Date(createdMs(w) || Date.now()).toISOString();
+      if (date !== w.date) delete rec.sort; // 改了日期就回到依日期排序
       saved = true; s.close();
       try {
-        for (const [id, p] of pending) { await savePhoto(id, p.blob); URL.revokeObjectURL(p.url); }
+        for (const [id, p] of pending) { if (photos.includes(id)) await savePhoto(id, p.blob); URL.revokeObjectURL(p.url); }
         for (const id of removed) await deletePhoto(id);
         await put('weekly', rec); toast('已儲存');
       } catch (err) { toast('沒存成功：' + (err.message || err)); }
@@ -492,6 +652,7 @@ async function importFile(file) {
   const appts = (data.appointments || []).filter(a => a && a.id && a.dt).map(a => ({ id: String(a.id), dt: String(a.dt), note: String(a.note || '') }));
   const weekly = (data.weekly || []).filter(w => w && w.id && w.date).map(w => ({
     id: String(w.id), date: String(w.date), pain: Math.max(0, Math.min(4, +w.pain || 0)), note: String(w.note || ''),
+    title: String(w.title || ''), ...(Number.isFinite(w.sort) ? { sort: w.sort } : {}), ...(w.createdAt ? { createdAt: String(w.createdAt) } : {}),
     photos: (w.photos || []).map(p => typeof p === 'string' ? p : p && p.id).filter(Boolean),
   }));
   const photos = Object.entries(data.photos || {}).filter(([, p]) => p && p.data);
@@ -566,12 +727,23 @@ document.addEventListener('click', async e => {
       return refreshStorage();
     }
   }
+  if (t.id === 'toggleReorder') { S.reorder = !S.reorder; return render(); }
+  if (t.dataset.moveWeek) return moveWeek(t.dataset.moveWeek, +t.dataset.dir);
+  if (t.dataset.cmpMode) { S.cmp.mode = t.dataset.cmpMode; return render(); }
+  if (t.dataset.cmpIdx) { S.cmp.idx = +t.dataset.cmpIdx; return render(); }
   if (t.dataset.logAppt) return logAppt(t.dataset.logAppt);
   if (t.dataset.editVisit) return visitSheet(S.visits.find(x => x.id === t.dataset.editVisit));
   if (t.dataset.editWeek) return weekSheet(S.weekly.find(x => x.id === t.dataset.editWeek));
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'importFile' && e.target.files[0]) { importFile(e.target.files[0]); e.target.value = ''; }
+  if (e.target.id === 'cmpA' || e.target.id === 'cmpB') { S.cmp[e.target.id === 'cmpA' ? 'a' : 'b'] = e.target.value; render(); }
+});
+document.addEventListener('input', e => {
+  if (e.target.id !== 'cmpRange') return;
+  S.cmp.pos = +e.target.value;
+  $('#cmpTop').style.clipPath = `inset(0 ${100 - S.cmp.pos}% 0 0)`;
+  $('#cmpHandle').style.left = S.cmp.pos + '%';
 });
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('li[data-edit-visit]')) { e.preventDefault(); e.target.click(); }
