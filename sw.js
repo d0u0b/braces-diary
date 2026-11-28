@@ -1,5 +1,5 @@
 // 改版時把版本號加一，舊快取會在新版啟用時清掉
-const VERSION = 'v1.1.0';
+const VERSION = 'v1.2.0';
 const CACHE = `braces-diary-${VERSION}`;
 const SHELL = [
   './',

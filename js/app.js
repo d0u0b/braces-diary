@@ -1,6 +1,6 @@
 import * as db from './db.js';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const CATS = {
   brace: { label: '牙套療程', color: 'var(--c-brace)' },
   extra: { label: '額外處置', color: 'var(--c-extra)' },
@@ -432,11 +432,13 @@ function loadImg(blob) {
     img.src = url;
   });
 }
-function toJpeg(img, sx, sy, sw, sh) {
+function toJpeg(img, sx, sy, sw, sh, flip = false) {
   const sc = Math.min(1, 1280 / Math.max(sw, sh));
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(sw * sc)); c.height = Math.max(1, Math.round(sh * sc));
-  c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  const ctx = c.getContext('2d');
+  if (flip) { ctx.translate(c.width, 0); ctx.scale(-1, 1); }
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
   return new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
 }
 // 打開裁剪畫面；回傳裁好的 Blob，按「不裁剪」回傳整張縮小後的圖，取消回傳 null
@@ -451,16 +453,17 @@ async function cropper(blob, { allowSkip = true, label = '' } = {}) {
       <div class="crop-area"><div class="crop-frame"><img alt="" draggable="false" src="${url}"></div></div>
       <div class="crop-bottom">
         <input type="range" class="crop-zoom" min="1" max="5" step="0.01" value="1" aria-label="縮放">
-        <div class="seg dark">${Object.keys(RATIOS).map(k => `<button type="button" data-ratio="${k}" aria-pressed="${k === ratioKey}">${k}</button>`).join('')}</div>
+        <div class="crop-tools"><div class="seg dark">${Object.keys(RATIOS).map(k => `<button type="button" data-ratio="${k}" aria-pressed="${k === ratioKey}">${k}</button>`).join('')}</div>
+          <div class="seg dark"><button type="button" data-act="flip" aria-pressed="false" aria-label="左右翻轉"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18"/><path d="M8 7 3 12l5 5V7z"/><path d="M16 7l5 5-5 5V7z"/></svg> 翻轉</button></div></div>
         ${allowSkip ? '<button type="button" class="crop-txt" data-act="skip">不裁剪，用整張</button>' : ''}
-        <p class="crop-hint">拖曳移動、雙指或滑桿縮放，把牙齒放在框裡</p>
+        <p class="crop-hint">拖曳移動、雙指縮放；側臉方向不同就按翻轉</p>
       </div>`;
     document.body.appendChild(o);
     const area = o.querySelector('.crop-area'), frame = o.querySelector('.crop-frame'), pic = frame.querySelector('img'), zoom = o.querySelector('.crop-zoom');
-    let W, H, base, z = 1, x = 0, y = 0;
+    let W, H, base, z = 1, x = 0, y = 0, flip = false;
     const scale = () => base * z;
     const clamp = () => { const s = scale(); x = Math.min(0, Math.max(W - iw * s, x)); y = Math.min(0, Math.max(H - ih * s, y)); };
-    const paint = () => { clamp(); pic.style.width = iw * scale() + 'px'; pic.style.transform = `translate(${x}px,${y}px)`; };
+    const paint = () => { clamp(); pic.style.width = iw * scale() + 'px'; pic.style.transform = flip ? `translate(${x + iw * scale()}px,${y}px) scaleX(-1)` : `translate(${x}px,${y}px)`; };
     const layout = keepCenter => {
       const r = RATIOS[ratioKey], aw = area.clientWidth - 32, ah = area.clientHeight - 32;
       let cx, cy;
@@ -506,11 +509,14 @@ async function cropper(blob, { allowSkip = true, label = '' } = {}) {
       if (r) { ratioKey = r.dataset.ratio; o.querySelectorAll('[data-ratio]').forEach(b => b.setAttribute('aria-pressed', b === r)); layout(true); return; }
       const act = e.target.closest('[data-act]')?.dataset.act;
       if (act === 'cancel') return finish(null);
-      if (act === 'skip') return finish(await toJpeg(img, 0, 0, iw, ih));
+      if (act === 'flip') { flip = !flip; e.target.closest('[data-act]').setAttribute('aria-pressed', flip); paint(); return; }
+      if (act === 'skip') return finish(await toJpeg(img, 0, 0, iw, ih, flip));
       if (act === 'done') {
         const s = scale();
         if (S.settings.cropRatio !== ratioKey) saveSettings({ cropRatio: ratioKey });
-        return finish(await toJpeg(img, -x / s, -y / s, W / s, H / s));
+        // 翻轉時，畫面上的左邊對應原圖的右邊
+        const sx = flip ? iw - (W - x) / s : -x / s;
+        return finish(await toJpeg(img, sx, -y / s, W / s, H / s, flip));
       }
     });
   });
