@@ -1,0 +1,6 @@
+# 個人備份檔不要進 repo
+*-backup-*.json
+braces-backup*.json
+
+.DS_Store
+node_modules/

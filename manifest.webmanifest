@@ -1,0 +1,17 @@
+{
+  "name": "矯正日記",
+  "short_name": "矯正日記",
+  "description": "記錄牙齒矯正的回診、繳費、預約與每週狀況。資料只存在你的裝置上。",
+  "lang": "zh-Hant-TW",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F2F6FD",
+  "theme_color": "#6E95E2",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
